@@ -1,40 +1,27 @@
-# EA Foods – DevOps Engineer Take-Home Assignment
+# EA Foods DevOps take-home
 
-A production-oriented infrastructure and CI/CD implementation for two
-microservices using Docker, AWS ECS Fargate, Terraform, and GitHub Actions.
+Two small services (Django `orders-api`, Node.js `notify-svc`) with containers,
+Terraform (AWS ECS Fargate), CI/CD and monitoring. More sections are added as the work progresses.
 
-## Services
+## Run locally
 
-- orders-api: Python/Django application with MySQL integration.
-- notify-svc: Node.js application providing a health endpoint and request logging.
+Prerequisites: Docker with Compose v2.
 
-## Technology Stack
+```bash
+cp .env.example .env            # local-only values, no real credentials
+docker compose up --build -d
+docker compose exec orders-api python manage.py loaddata sample_orders
 
-- Python / Django
-- Node.js
-- MySQL
-- Docker / Docker Compose
-- AWS ECS Fargate
-- Amazon ECR
-- Amazon RDS
-- Application Load Balancer
-- AWS Secrets Manager
-- Terraform
-- GitHub Actions
+curl localhost:8000/health
+curl localhost:8000/orders
+curl localhost:3000/health
+```
 
-## Repository Structure
+Stop with `docker compose down` (add `-v` to also delete the database volume).
 
-- apps/: Application source code and Dockerfiles.
-- infra/: Terraform infrastructure definitions.
-- .github/workflows/: CI/CD workflows.
-- docs/: Additional technical documentation.
-- RUNBOOK.md: Operational and recovery procedures.
+## Image sizes
 
-## Project Status
-
-Implementation in progress.
-
-## Security
-
-No real credentials, passwords, access keys, or Terraform state files
-should be committed to this repository.
+| Image      | Size  |
+|------------|-------|
+| orders-api | 159MB |
+| notify-svc | 168MB |

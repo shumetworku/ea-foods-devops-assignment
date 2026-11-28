@@ -1,0 +1,70 @@
+x-orders-env: &orders-env
+  DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:?set it in .env}
+  ALLOWED_HOSTS: localhost,127.0.0.1
+  DB_HOST: mysql
+  DB_PORT: "3306"
+  DB_NAME: ${DB_NAME:?set it in .env}
+  DB_USER: ${DB_USER:?set it in .env}
+  DB_PASSWORD: ${DB_PASSWORD:?set it in .env}
+
+services:
+  mysql:
+    image: mysql:8.4
+    # Local-dev only: lets the MariaDB client library authenticate over a
+    # plain (non-TLS) local connection. In AWS we connect to RDS over TLS.
+    command: ["--mysql-native-password=ON", "--authentication-policy=mysql_native_password"]
+    environment:
+      MYSQL_DATABASE: ${DB_NAME:?set it in .env}
+      MYSQL_USER: ${DB_USER:?set it in .env}
+      MYSQL_PASSWORD: ${DB_PASSWORD:?set it in .env}
+      MYSQL_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?set it in .env}
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u root -p$$MYSQL_ROOT_PASSWORD --silent"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 20s
+    # No "ports:" on purpose: the database is reachable only from other
+    # containers on this network, mirroring "private subnets" in AWS.
+
+  migrate:
+    build: ./apps/orders-api
+    command: ["python", "manage.py", "migrate", "--noinput"]
+    environment: *orders-env
+    depends_on:
+      mysql:
+        condition: service_healthy
+    restart: "no"
+
+  orders-api:
+    build: ./apps/orders-api
+    environment: *orders-env
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
+  notify-svc:
+    build: ./apps/notify-svc
+    environment:
+      PORT: "3000"
+    ports:
+      - "127.0.0.1:3000:3000"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
+volumes:
+  mysql_data:
