@@ -19,3 +19,12 @@ domain_name             = "app.eafoods.example.com"
 route53_zone_id         = "Z0000000000EXAMPLE"
 allowed_ingress_cidrs   = ["0.0.0.0/0"]
 alb_deletion_protection = true
+
+task_cpu           = 256
+task_memory        = 512
+desired_count      = 2
+min_capacity       = 2
+max_capacity       = 6
+container_insights = true
+# Replace with a tag the pipeline has pushed to ECR before the first real apply.
+initial_image_tag = "sha-000000000000"

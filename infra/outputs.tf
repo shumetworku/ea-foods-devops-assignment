@@ -34,3 +34,14 @@ output "app_url" {
 output "alb_dns_name" {
   value = module.alb.dns_name
 }
+
+output "ecs_cluster_name" {
+  value = aws_ecs_cluster.this.name
+}
+
+output "ecs_service_names" {
+  value = {
+    "orders-api" = module.orders_api.service_name
+    "notify-svc" = module.notify_svc.service_name
+  }
+}
