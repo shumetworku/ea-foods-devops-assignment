@@ -13,3 +13,9 @@ db_backup_retention_days = 3
 db_deletion_protection   = false
 db_skip_final_snapshot   = true
 log_retention_days       = 14
+
+# Placeholders: replace with a real domain and Route 53 zone before a real apply.
+domain_name             = "staging.eafoods.example.com"
+route53_zone_id         = "Z0000000000EXAMPLE"
+allowed_ingress_cidrs   = ["0.0.0.0/0"]
+alb_deletion_protection = false

@@ -26,3 +26,11 @@ output "db_secret_arn" {
 output "django_secret_key_arn" {
   value = aws_secretsmanager_secret.django_secret_key.arn
 }
+
+output "app_url" {
+  value = "https://${var.domain_name}"
+}
+
+output "alb_dns_name" {
+  value = module.alb.dns_name
+}

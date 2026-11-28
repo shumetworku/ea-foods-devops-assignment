@@ -83,3 +83,23 @@ variable "log_retention_days" {
   description = "CloudWatch log retention in days."
   type        = number
 }
+
+variable "domain_name" {
+  description = "Fully qualified domain name for this environment."
+  type        = string
+}
+
+variable "route53_zone_id" {
+  description = "Public Route 53 hosted zone that contains domain_name."
+  type        = string
+}
+
+variable "allowed_ingress_cidrs" {
+  description = "IPv4 CIDRs allowed to reach the load balancer."
+  type        = list(string)
+}
+
+variable "alb_deletion_protection" {
+  description = "Block deletion of the load balancer."
+  type        = bool
+}
