@@ -43,3 +43,43 @@ variable "offline_mode" {
   type        = bool
   default     = false
 }
+
+variable "db_instance_class" {
+  description = "RDS instance class."
+  type        = string
+}
+
+variable "db_allocated_storage" {
+  description = "Initial database storage in GiB."
+  type        = number
+}
+
+variable "db_max_allocated_storage" {
+  description = "Database storage autoscaling ceiling in GiB."
+  type        = number
+}
+
+variable "db_multi_az" {
+  description = "Run the database with a standby in a second AZ."
+  type        = bool
+}
+
+variable "db_backup_retention_days" {
+  description = "Automated backup retention in days (1-35)."
+  type        = number
+}
+
+variable "db_deletion_protection" {
+  description = "Block deletion of the database instance."
+  type        = bool
+}
+
+variable "db_skip_final_snapshot" {
+  description = "Skip the final snapshot on deletion."
+  type        = bool
+}
+
+variable "log_retention_days" {
+  description = "CloudWatch log retention in days."
+  type        = number
+}
