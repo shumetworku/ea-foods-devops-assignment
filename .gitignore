@@ -3,7 +3,9 @@
 *.pem
 *.key
 *.auto.tfvars
-secrets.*
+secrets.json
+secrets.env
+secrets.yaml
 
 # Terraform
 .terraform/

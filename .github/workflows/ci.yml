@@ -1,0 +1,298 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+# A new push to the same PR cancels the older run.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+# Least privilege: read-only by default. Jobs that need more ask for it.
+permissions:
+  contents: read
+
+# Without this, GitHub's default shell has no "pipefail", and a failing command
+# before a pipe (for example "plan | tee") would go unnoticed.
+defaults:
+  run:
+    shell: bash
+
+env:
+  TF_VERSION: "1.10.5"        # replace with your `terraform version`
+  TFLINT_VERSION: "v0.54.0"   # replace with your `tflint --version`, keep the leading v
+  TRIVY_VERSION: "0.58.1"     # replace with your `trivy --version`
+
+jobs:
+  # lint
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # full history, so the secret scan covers every commit
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - uses: terraform-linters/setup-tflint@v4
+        with:
+          tflint_version: ${{ env.TFLINT_VERSION }}
+
+      - name: Cache pre-commit environments
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pre-commit
+          key: pre-commit-${{ hashFiles('.pre-commit-config.yaml') }}
+
+      # Same hooks as on your laptop. gitleaks and hadolint run as separate steps below.
+      - name: Pre-commit (ruff, formatting, terraform fmt, file hygiene)
+        env:
+          SKIP: gitleaks,hadolint
+        run: |
+          pip install pre-commit
+          pre-commit run --all-files --show-diff-on-failure
+
+      - name: Lint Dockerfiles (hadolint)
+        run: |
+          docker run --rm -v "$PWD:/work" -w /work \
+            --entrypoint /bin/hadolint hadolint/hadolint:v2.12.0 \
+            apps/orders-api/Dockerfile apps/notify-svc/Dockerfile
+
+      - name: Scan the full git history for secrets (gitleaks)
+        run: |
+          curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v8.18.4/gitleaks_8.18.4_linux_x64.tar.gz" | tar -xz gitleaks
+          ./gitleaks detect --source . --redact --no-banner
+
+      - name: TFLint
+        env:
+          GITHUB_TOKEN: ${{ github.token }} # avoids API rate limits when downloading the ruleset
+        run: |
+          tflint --init
+          tflint --recursive --config "$GITHUB_WORKSPACE/.tflint.hcl"
+
+      - name: Terraform validate (root module and bootstrap)
+        run: |
+          for dir in infra infra/bootstrap; do
+            terraform -chdir="$dir" init -backend=false -input=false
+            terraform -chdir="$dir" validate
+          done
+
+      - name: Lint the workflows themselves (actionlint)
+        run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.7 -color
+
+  # tests
+  test-orders-api:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: apps/orders-api/requirements.txt
+
+      - name: Install system libraries needed to build mysqlclient
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config default-libmysqlclient-dev
+
+      - name: Install dependencies
+        working-directory: apps/orders-api
+        run: pip install -r requirements.txt
+
+      - name: Run Django tests
+        working-directory: apps/orders-api
+        env:
+          DJANGO_SECRET_KEY: ci-only-not-a-secret
+        run: python manage.py test -v 2
+
+  test-notify-svc:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Run unit tests
+        working-directory: apps/notify-svc
+        run: npm test
+
+  # build
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [orders-api, notify-svc]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build image (not pushed)
+        uses: docker/build-push-action@v6
+        with:
+          context: apps/${{ matrix.service }}
+          load: true
+          push: false
+          tags: ${{ matrix.service }}:ci
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.service }}
+
+      - name: Show image size
+        run: docker images "${{ matrix.service }}:ci"
+
+      - name: Verify the image does not run as root
+        run: |
+          user="$(docker inspect --format '{{.Config.User}}' "${{ matrix.service }}:ci")"
+          echo "image user: ${user:-<none>}"
+          case "$user" in
+            ""|0|root|0:*|root:*) echo "image runs as root"; exit 1 ;;
+          esac
+
+      - name: Cache the Trivy vulnerability database
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/trivy
+          key: trivy-db-${{ github.run_id }}
+          restore-keys: trivy-db-
+
+      # Fails on fixable HIGH or CRITICAL vulnerabilities. Trivy runs from a pinned container image.
+      - name: Scan image with Trivy
+        run: |
+          mkdir -p "$HOME/.cache/trivy"
+          docker save "${{ matrix.service }}:ci" -o "$RUNNER_TEMP/image.tar"
+          docker run --rm --user "$(id -u):$(id -g)" \
+            -e HOME=/tmp -e TRIVY_CACHE_DIR=/cache \
+            -v "$RUNNER_TEMP:/work:ro" \
+            -v "$HOME/.cache/trivy:/cache" \
+            "aquasec/trivy:${TRIVY_VERSION}" image \
+              --input /work/image.tar \
+              --scanners vuln \
+              --severity HIGH,CRITICAL \
+              --ignore-unfixed \
+              --exit-code 1
+
+  # compose smoke test
+  compose-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Prepare the local environment file
+        run: cp .env.example .env
+
+      - name: Start the stack (MySQL, migration, both services)
+        run: docker compose up --build -d
+
+      - name: Wait for both services
+        run: |
+          for _ in $(seq 1 60); do
+            if curl -fsS localhost:8000/health >/dev/null 2>&1 && curl -fsS localhost:3000/health >/dev/null 2>&1; then
+              echo "services are up"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "services did not become healthy in time"
+          exit 1
+
+      - name: Load sample data
+        run: docker compose exec -T orders-api python manage.py loaddata sample_orders
+
+      - name: Smoke test the endpoints
+        run: |
+          curl -fsS localhost:8000/ready | jq -e '.status == "ready"'
+          curl -fsS localhost:8000/orders | jq -e '.count == 3'
+          curl -fsS localhost:3000/notify | jq -e '.service == "notify-svc"'
+          docker compose logs notify-svc | grep -q "request received"
+
+      - name: Show container logs on failure
+        if: failure()
+        run: docker compose logs
+
+      - name: Tear down
+        if: always()
+        run: docker compose down -v
+
+  # terraform plan
+  terraform:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # used only when AWS_PLAN_ROLE_ARN is set (real plan through OIDC)
+    strategy:
+      fail-fast: false
+      matrix:
+        environment: [staging, production]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      # Dormant until the repository variable AWS_PLAN_ROLE_ARN exists. Then this job
+      # runs a REAL plan with the read-only role from the bootstrap stack. No stored keys.
+      - name: Configure AWS credentials (OIDC, read-only plan role)
+        if: ${{ vars.AWS_PLAN_ROLE_ARN != '' }}
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_PLAN_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Terraform plan (${{ matrix.environment }})
+        env:
+          OFFLINE: ${{ vars.AWS_PLAN_ROLE_ARN == '' && 'true' || 'false' }}
+          TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
+        run: |
+          scripts/tf.sh "${{ matrix.environment }}" plan -no-color -input=false | tee "plan-${{ matrix.environment }}.txt"
+
+      - name: Add the plan to the job summary
+        if: always()
+        run: |
+          {
+            echo "### Terraform plan: ${{ matrix.environment }}"
+            echo '```'
+            tail -n 25 "plan-${{ matrix.environment }}.txt" || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the full plan
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: plan-${{ matrix.environment }}
+          path: plan-${{ matrix.environment }}.txt
+
+  # merge gate
+  # The only status check that branch protection requires.
+  ci-ok:
+    if: always()
+    needs: [lint, test-orders-api, test-notify-svc, build, compose-smoke, terraform]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fail unless every job succeeded
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "job results: $RESULTS"
+          for result in $RESULTS; do
+            if [[ "$result" != "success" ]]; then
+              echo "a required job did not succeed"
+              exit 1
+            fi
+          done
