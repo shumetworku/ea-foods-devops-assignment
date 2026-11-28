@@ -23,5 +23,16 @@ Stop with `docker compose down` (add `-v` to also delete the database volume).
 
 | Image      | Size  |
 |------------|-------|
-| orders-api | 159MB |
-| notify-svc | 168MB |
+| orders-api | 162MB |
+| notify-svc | 142MB |
+
+## Image scanning
+
+Images are scanned with Trivy (HIGH and CRITICAL, fixed vulnerabilities only).
+
+- orders-api: OS packages are patched in the runtime stage (`apt-get upgrade`).
+- notify-svc: the runtime stage is plain Alpine with only the `node` binary, so npm,
+  yarn and corepack (and their CVEs) are not shipped. This also makes the image smaller.
+
+In CI, a fixable HIGH/CRITICAL finding fails the build. Base images are rebuilt on a
+schedule so patches are picked up even when the code does not change.

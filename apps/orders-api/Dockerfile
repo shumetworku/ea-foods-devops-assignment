@@ -9,7 +9,7 @@ RUN apt-get update \
 WORKDIR /build
 COPY requirements.txt .
 # Build wheels once; mysqlclient needs a C compiler to build.
-RUN pip wheel --no-cache-dir --wheel-dir /wheels -r requirements.txt
+RUN pip wheel --wheel-dir /wheels -r requirements.txt
 
 # ---------- Stage 2: runtime (small, non-root) ----------
 FROM python:3.12-slim-bookworm AS runtime
@@ -22,8 +22,12 @@ LABEL org.opencontainers.image.title="orders-api" \
 
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 
-# Runtime-only shared library for mysqlclient, plus an unprivileged user.
+# Patch OS packages first: base image tags are rebuilt only periodically, so
+# fixed CVEs can lag behind. Then add the runtime-only library for mysqlclient
+# and an unprivileged user.
+# hadolint ignore=DL3005
 RUN apt-get update \
+ && apt-get upgrade -y --no-install-recommends \
  && apt-get install -y --no-install-recommends libmariadb3 \
  && rm -rf /var/lib/apt/lists/* \
  && groupadd --system --gid 10001 app \
