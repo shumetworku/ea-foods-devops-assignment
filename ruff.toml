@@ -1,0 +1,11 @@
+line-length = 100
+target-version = "py312"
+
+# Auto-generated code: never lint or reformat it.
+extend-exclude = ["**/migrations/*"]
+
+[lint]
+# E/W = pycodestyle, F = pyflakes, I = import sorting, B = bugbear (likely bugs),
+# UP = modernize syntax. Deliberately NOT enabling the RUF rules: RUF012 is a
+# known false positive for Django's `Meta` classes.
+select = ["E", "W", "F", "I", "B", "UP"]
