@@ -1,3 +1,5 @@
 ignored:
-  - DL3008   # Allow Debian security updates without pinning apt package versions.
+  - DL3008   # "pin apt package versions": we pin the base image instead; exact apt
+             # versions break builds whenever Debian ships a security update
+  - DL3018   # same reasoning for apk on Alpine
   - DL3042   # pip wheel already uses --no-cache-dir.
