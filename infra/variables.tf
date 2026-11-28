@@ -103,3 +103,38 @@ variable "alb_deletion_protection" {
   description = "Block deletion of the load balancer."
   type        = bool
 }
+
+variable "task_cpu" {
+  description = "Fargate task CPU units (256 = 0.25 vCPU)."
+  type        = number
+}
+
+variable "task_memory" {
+  description = "Fargate task memory in MiB."
+  type        = number
+}
+
+variable "desired_count" {
+  description = "Initial number of tasks per service."
+  type        = number
+}
+
+variable "min_capacity" {
+  description = "Autoscaling minimum tasks per service."
+  type        = number
+}
+
+variable "max_capacity" {
+  description = "Autoscaling maximum tasks per service."
+  type        = number
+}
+
+variable "container_insights" {
+  description = "Enable ECS Container Insights (extra CloudWatch cost)."
+  type        = bool
+}
+
+variable "initial_image_tag" {
+  description = "Image tag for the first task definition. Must exist in ECR before the first real apply."
+  type        = string
+}
