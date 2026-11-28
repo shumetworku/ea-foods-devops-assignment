@@ -1,0 +1,45 @@
+name: Scheduled image scan
+
+on:
+  schedule:
+    - cron: "0 3 * * 1" # Mondays 03:00 UTC (06:00 East Africa Time)
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  TRIVY_VERSION: "0.58.1" # same value as in ci.yml
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [orders-api, notify-svc]
+    steps:
+      - uses: actions/checkout@v4
+
+      # --pull and --no-cache: always start from today's base images and packages.
+      - name: Build from fresh base images
+        run: docker build --pull --no-cache -t "${{ matrix.service }}:scan" "apps/${{ matrix.service }}"
+
+      - name: Scan image with Trivy
+        run: |
+          mkdir -p "$HOME/.cache/trivy"
+          docker save "${{ matrix.service }}:scan" -o "$RUNNER_TEMP/image.tar"
+          docker run --rm --user "$(id -u):$(id -g)" \
+            -e HOME=/tmp -e TRIVY_CACHE_DIR=/cache \
+            -v "$RUNNER_TEMP:/work:ro" \
+            -v "$HOME/.cache/trivy:/cache" \
+            "aquasec/trivy:${TRIVY_VERSION}" image \
+              --input /work/image.tar \
+              --scanners vuln \
+              --severity HIGH,CRITICAL \
+              --ignore-unfixed \
+              --exit-code 1
