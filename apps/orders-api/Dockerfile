@@ -7,6 +7,9 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends build-essential pkg-config default-libmysqlclient-dev \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /build
+# AWS RDS certificate bundle (used to verify the database server over TLS).
+# Hardening idea: pin it with ADD --checksum=sha256:<hash>.
+ADD https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem /rds/global-bundle.pem
 COPY requirements.txt .
 # Build wheels once; mysqlclient needs a C compiler to build.
 RUN pip wheel --wheel-dir /wheels -r requirements.txt
@@ -32,6 +35,8 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/* \
  && groupadd --system --gid 10001 app \
  && useradd  --system --uid 10001 --gid app --no-create-home --shell /usr/sbin/nologin app
+ # World-readable so the non-root user can read it.
+COPY --from=builder --chmod=644 /rds/global-bundle.pem /etc/ssl/certs/rds-global-bundle.pem
 
 WORKDIR /app
 COPY requirements.txt .
