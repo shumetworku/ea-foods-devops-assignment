@@ -138,3 +138,9 @@ variable "initial_image_tag" {
   description = "Image tag for the first task definition. Must exist in ECR before the first real apply."
   type        = string
 }
+
+variable "alert_email" {
+  description = "Email for alarm notifications. Set with TF_VAR_alert_email, never commit it."
+  type        = string
+  default     = null
+}

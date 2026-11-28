@@ -55,6 +55,9 @@ module "orders_api" {
 
   migrate_command = ["python", "manage.py", "migrate", "--noinput"]
 
+  # A deployment that pushes the 5xx rate over the threshold rolls back automatically.
+  rollback_alarm_names = [module.monitoring.error_rate_alarm_names["orders-api"]]
+
   # The target group must be attached to a listener before a service can use it.
   depends_on = [module.alb]
 }
@@ -85,6 +88,8 @@ module "notify_svc" {
   environment = {
     PORT = tostring(local.services["notify-svc"].port)
   }
+
+  rollback_alarm_names = [module.monitoring.error_rate_alarm_names["notify-svc"]]
 
   depends_on = [module.alb]
 }

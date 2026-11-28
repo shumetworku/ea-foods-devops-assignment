@@ -45,3 +45,7 @@ output "ecs_service_names" {
     "notify-svc" = module.notify_svc.service_name
   }
 }
+
+output "alerts_topic_arn" {
+  value = module.monitoring.sns_topic_arn
+}
