@@ -36,3 +36,198 @@ Images are scanned with Trivy (HIGH and CRITICAL, fixed vulnerabilities only).
 
 In CI, a fixable HIGH/CRITICAL finding fails the build. Base images are rebuilt on a
 schedule so patches are picked up even when the code does not change.
+
+## Architecture
+
+```mermaid
+flowchart TB
+  user(["Internet users"])
+  gh(["GitHub Actions (OIDC, no stored keys)"])
+
+  subgraph aws["AWS region eu-west-1"]
+    dns["Route 53 + ACM certificate"]
+    ecr[("ECR: orders-api, notify-svc (immutable tags)")]
+    sm["Secrets Manager: DB password, Django key"]
+    cw["CloudWatch: logs and alarms"]
+    sns["SNS alerts"]
+
+    subgraph vpc["VPC (per environment)"]
+      subgraph pub["Public subnets, 2 AZs"]
+        alb["Application Load Balancer (HTTPS 443)"]
+        nat["NAT gateway(s)"]
+      end
+      subgraph priv["Private subnets, 2 AZs"]
+        orders["ECS Fargate: orders-api (8000)"]
+        notify["ECS Fargate: notify-svc (3000)"]
+      end
+      subgraph dbsub["Database subnets, 2 AZs (no internet route)"]
+        rds[("RDS MySQL, private, encrypted")]
+      end
+    end
+  end
+
+  user -->|"HTTPS"| dns
+  dns --> alb
+  alb -->|"/orders"| orders
+  alb -->|"/notify"| notify
+  orders -->|"3306, TLS"| rds
+  orders -.->|"secrets at task start"| sm
+  orders -.->|"image pull via NAT"| nat
+  notify -.->|"image pull via NAT"| nat
+  nat -.-> ecr
+  orders -.->|"logs"| cw
+  notify -.->|"logs"| cw
+  cw -->|"alarms"| sns
+  gh -->|"push images, deploy"| ecr
+```
+
+Traffic flows internet, ALB (public subnets), tasks (private subnets), database (isolated subnets).
+Each hop is allowed only by a security-group-to-security-group rule.
+
+## Environments
+
+Staging and production come from **one codebase**. They differ only in `infra/envs/<env>.tfvars`
+and use **separate state files** (`infra/envs/<env>.backend.hcl`).
+
+| Setting | Staging | Production |
+|---|---|---|
+| VPC CIDR | 10.10.0.0/16 | 10.20.0.0/16 |
+| NAT gateways | 1 (cost) | 2, one per AZ (resilience) |
+| Tasks per service | 1 (autoscale to 2) | 2 (autoscale to 6) |
+| RDS instance | db.t4g.micro, single-AZ | db.t4g.small, Multi-AZ |
+| Backup retention | 3 days | 14 days |
+| DB deletion protection / final snapshot | off | on |
+| ALB deletion protection | off | on |
+| Container Insights | off | on |
+| Log retention | 14 days | 90 days |
+
+`scripts/tf.sh <env> <command>` always pairs the right backend and variable files, which prevents
+planning staging against production state.
+
+## Security
+
+- **No stored cloud credentials.** CI uses GitHub OIDC to assume short-lived roles. Each role trusts exactly
+  one repository and one trigger: pull requests can only run a read-only plan, `main` can only push
+  images, and the production deploy role can only be assumed after the `production` environment approval.
+- **Secrets.** The database password is generated and stored by RDS in Secrets Manager. It is never in code,
+  tfvars or Terraform state. ECS injects secrets at task start through the `secrets` block.
+- **Network.** Tasks have no public IP. The database sits in subnets with no route to the internet, is not
+  publicly accessible, and accepts MySQL only from the orders-api security group. Security group rules
+  reference other security groups, never open CIDRs (except the public ALB listeners and outbound HTTPS).
+- **Encryption.** TLS 1.2/1.3 at the ALB, HTTP redirected to HTTPS. RDS storage is encrypted and the server
+  rejects non-TLS connections (`require_secure_transport`). ECR and the state bucket are encrypted.
+- **Least privilege.** Per service: an execution role scoped to its own image, log group and secrets, and an
+  empty task role (the apps call no AWS APIs). The deploy roles can only touch their own environment's
+  ECS resources and can pass only that environment's task roles.
+- **Containers.** Non-root numeric UIDs, multi-stage builds, Linux capabilities dropped, images scanned with
+  Trivy and by ECR on push. Tags are immutable.
+
+## Reliability and monitoring
+
+- CloudWatch Logs for both services (`/ecs/<env>/<service>`, JSON lines) with explicit retention.
+- Alarms (all notify an SNS topic): per-service 5xx **rate** (3 of 5 minutes above 5%, ignored below
+  10 requests/minute), ALB-generated 5xx, per-service high CPU (above 80% for 5 minutes), per-service unhealthy
+  targets, RDS CPU and low free storage.
+- The 5xx-rate alarm is attached to each ECS service, so a release that spikes errors **rolls back
+  automatically**. The deployment circuit breaker also rolls back releases whose tasks never become healthy.
+- Deployments keep 100% of capacity healthy while new tasks start, so a release does not reduce capacity.
+- **Backups:** automated RDS backups with point-in-time restore. Retention is **14 days in production**: a bad
+  migration or silent corruption is usually noticed within days to two weeks, and backup storage up to the
+  database size is free. **3 days in staging**, where the data is disposable. Multi-AZ (production) protects
+  against an AZ failure but not against bad data, so it complements backups and does not replace them.
+
+## Validation
+
+Nothing is deployed (no AWS spend). The infrastructure is validated with `terraform validate`, `tflint`, and
+an offline `terraform plan` that needs no AWS account. Saved output:
+
+- [`docs/plan-bootstrap.txt`](docs/plan-bootstrap.txt)
+- [`docs/plan-staging.txt`](docs/plan-staging.txt)
+- [`docs/plan-production.txt`](docs/plan-production.txt)
+
+Regenerate with `OFFLINE=true scripts/tf.sh staging plan`. The account ID shown is the AWS documentation
+placeholder `123456789012`.
+
+## First-time bring-up (Terraform)
+
+Prerequisites: an AWS account with admin credentials for the first steps, a public Route 53 hosted zone,
+and real values for `domain_name` and `route53_zone_id` in `infra/envs/*.tfvars`.
+
+```bash
+# 1. Bootstrap: state bucket, ECR repositories, GitHub OIDC roles (local state, run once)
+cd infra/bootstrap
+terraform init && terraform apply
+export TF_STATE_BUCKET=$(terraform output -raw state_bucket)
+cd ../..
+
+# 2. Push a first image of each service (ECS needs an image that exists)
+REGION=eu-west-1
+ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
+REGISTRY=$ACCOUNT.dkr.ecr.$REGION.amazonaws.com
+TAG=sha-$(git rev-parse --short=12 HEAD)
+aws ecr get-login-password --region $REGION | docker login --username AWS --password-stdin $REGISTRY
+for s in orders-api notify-svc; do
+  docker build --build-arg GIT_SHA=$(git rev-parse HEAD) -t $REGISTRY/eafoods/$s:$TAG apps/$s
+  docker push $REGISTRY/eafoods/$s:$TAG
+done
+
+# 3. Create the Django secret, then set its value (a task cannot start without a value)
+scripts/tf.sh staging apply -target=aws_secretsmanager_secret.django_secret_key
+aws secretsmanager put-secret-value \
+  --secret-id eafoods-staging/orders-api/django-secret-key \
+  --secret-string "$(python3 -c 'import secrets; print(secrets.token_urlsafe(50))')"
+
+# 4. Create the full environment (certificate validation can take a few minutes)
+scripts/tf.sh staging apply -var initial_image_tag=$TAG
+```
+
+After this, releases are deployed by the CI/CD pipeline. Repeat steps 3 and 4 with `production`.
+
+## Trade-offs
+
+| Decision | Chosen | Alternative | Why |
+|---|---|---|---|
+| Compute | ECS Fargate | EKS | No cluster to operate. The EKS control plane alone costs about $73/month. |
+| Outbound access | NAT gateway | VPC interface endpoints | Simpler. Endpoints cost about the same at this scale and are tighter. |
+| Releases | Pipeline owns task definitions, Terraform owns infrastructure | Terraform deploys images | Separate cadences and a much smaller deploy permission set. Cost: images are not in Terraform state. |
+| Environments | Separate state and var files | Workspaces | The environment is visible in file names and code review. |
+| Health checks | Shallow `/health` for the ALB, deep `/ready` for diagnostics | One deep check | A database blip must not make the ALB kill every task. |
+| ALB to tasks | Plain HTTP inside private subnets | End-to-end TLS | No certificates inside containers. A standard pattern. |
+| DB password | RDS-managed secret | Own secret plus rotation lambda | No password in code or state. Cost: rotation needs a task restart (see runbook). |
+| NAT in staging | 1 gateway | 1 per AZ | Saves about $39/month. An AZ failure would cut staging outbound traffic. |
+| Multi-AZ | Production only | Both | Roughly doubles database cost for a disposable environment. |
+
+## What I would add with more time
+
+- **Security:** WAF on the ALB, VPC flow logs, GuardDuty, customer-managed KMS keys, a least-privilege database
+  user (the app currently uses the master user), IAM or short-lived DB credentials, end-to-end TLS, read-only
+  root filesystem, SBOM generation and image signing (cosign), stricter egress through VPC endpoints.
+- **Reliability:** cross-region backup copy, blue/green deployments with CodeDeploy, automatic redeploy on DB
+  password rotation (EventBridge), keeping production-deployed images longer than the ECR lifecycle policy,
+  dashboards and SLOs, ALB access logs, composite alarms, paging instead of email.
+- **Delivery:** Infracost on pull requests, scheduled `terraform plan` for drift detection, Renovate for
+  providers and base images, integration tests against a real environment, multi-account setup with
+  AWS Organizations.
+- **Cost:** Graviton (ARM64) images, Fargate Spot and out-of-hours shutdown for staging, Savings Plans.
+
+## Estimated monthly cost
+
+Approximate AWS list prices for **eu-west-1**, on-demand, 730 hours per month, low traffic
+(under 1M requests and 20 GB through NAT). Treat as an estimate and verify in the
+[AWS Pricing Calculator](https://calculator.aws).
+
+| Item | Staging | Production | Assumption |
+|---|---|---|---|
+| NAT gateways (with public IPv4) | $39 | $78 | 1 vs 2 gateways |
+| Application Load Balancer | $28 | $30 | Public IPv4 on two AZs, few load units |
+| Fargate | $21 | $41 | 0.25 vCPU / 0.5 GB per task: 2 vs 4 tasks at baseline |
+| RDS MySQL + 20 GB gp3 | $16 | $58 | t4g.micro single-AZ vs t4g.small Multi-AZ |
+| Secrets Manager | $1 | $1 | 2 secrets per environment |
+| CloudWatch (alarms, logs, Insights) | $3 | $9 | Production adds Container Insights and 90-day retention |
+| **Environment total** | **about $108** | **about $217** | |
+| Shared (ECR, Route 53 zone, state bucket) | $2 | | |
+
+Both environments together cost about **$330/month**. The NAT gateways are the largest line (36% of
+production). If production autoscales to its 12-task maximum, Fargate rises to about $124 and the production
+total to about $300. Biggest levers: stop staging outside working hours, use Graviton (about 20% off Fargate),
+replace NAT with VPC endpoints, and buy a Savings Plan for steady production load.
