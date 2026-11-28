@@ -1,0 +1,3 @@
+ignored:
+  - DL3008   # Allow Debian security updates without pinning apt package versions.
+  - DL3042   # pip wheel already uses --no-cache-dir.
