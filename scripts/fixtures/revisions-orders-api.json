@@ -1,0 +1,9 @@
+{
+  "running": "123456789012.dkr.ecr.eu-west-1.amazonaws.com/eafoods/orders-api:sha-cccccccccccc",
+  "revisions": [
+    { "revision": 9, "image": "123456789012.dkr.ecr.eu-west-1.amazonaws.com/eafoods/orders-api:sha-cccccccccccc" },
+    { "revision": 8, "image": "123456789012.dkr.ecr.eu-west-1.amazonaws.com/eafoods/orders-api:sha-cccccccccccc" },
+    { "revision": 7, "image": "123456789012.dkr.ecr.eu-west-1.amazonaws.com/eafoods/orders-api:sha-bbbbbbbbbbbb" },
+    { "revision": 6, "image": "123456789012.dkr.ecr.eu-west-1.amazonaws.com/eafoods/orders-api:sha-aaaaaaaaaaaa" }
+  ]
+}

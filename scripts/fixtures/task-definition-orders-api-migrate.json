@@ -1,0 +1,29 @@
+{
+  "taskDefinitionArn": "arn:aws:ecs:eu-west-1:123456789012:task-definition/eafoods-staging-orders-api-migrate:3",
+  "family": "eafoods-staging-orders-api-migrate",
+  "revision": 3,
+  "status": "ACTIVE",
+  "taskRoleArn": "arn:aws:iam::123456789012:role/eafoods-staging-orders-api-task",
+  "executionRoleArn": "arn:aws:iam::123456789012:role/eafoods-staging-orders-api-exec",
+  "networkMode": "awsvpc",
+  "cpu": "256",
+  "memory": "512",
+  "requiresCompatibilities": ["FARGATE"],
+  "runtimePlatform": { "operatingSystemFamily": "LINUX", "cpuArchitecture": "X86_64" },
+  "volumes": [],
+  "placementConstraints": [],
+  "containerDefinitions": [
+    {
+      "name": "orders-api",
+      "image": "123456789012.dkr.ecr.eu-west-1.amazonaws.com/eafoods/orders-api:sha-aaaaaaaaaaaa",
+      "essential": true,
+      "command": ["python", "manage.py", "migrate", "--noinput"],
+      "environment": [{ "name": "DJANGO_DEBUG", "value": "false" }],
+      "secrets": [{ "name": "DB_PASSWORD", "valueFrom": "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rds-example:password::" }]
+    }
+  ],
+  "requiresAttributes": [{ "name": "com.amazonaws.ecs.capability.ecr-auth" }],
+  "compatibilities": ["EC2", "FARGATE"],
+  "registeredAt": "2026-11-20T09:00:00.000000+00:00",
+  "registeredBy": "arn:aws:sts::123456789012:assumed-role/eafoods-gha-deploy-staging/GitHubActions"
+}
