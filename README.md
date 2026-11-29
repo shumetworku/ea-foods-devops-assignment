@@ -1,7 +1,19 @@
 # EA Foods DevOps take-home
 
-Two small services (Django `orders-api`, Node.js `notify-svc`) with containers,
-Terraform (AWS ECS Fargate), CI/CD and monitoring. More sections are added as the work progresses.
+Two small services (Django `orders-api`, Node.js `notify-svc`) with containers, Terraform for AWS (ECS Fargate,
+RDS MySQL, an HTTPS load balancer), a GitHub Actions pipeline with an approval gate and rollback, monitoring,
+and a runbook. Nothing is deployed to AWS, as the brief requires no spend. The infrastructure is validated with
+`terraform validate`, `tflint` and offline `terraform plan` output.
+
+## Where to find things
+
+| Brief item | Where |
+| --- | --- |
+| Containers | `apps/orders-api/Dockerfile`, `apps/notify-svc/Dockerfile`, `docker-compose.yml` |
+| Infrastructure as code | `infra/` (modules and per-environment config), saved plans in `docs/plan-*.txt` |
+| CI/CD and rollback | `.github/workflows/` (`ci.yml`, `deploy.yml`, `rollback.yml`), `scripts/`, section "CI/CD" below |
+| Monitoring and reliability | `infra/modules/monitoring`, `infra/modules/rds`, section "Reliability and monitoring" |
+| Runbook | [`RUNBOOK.md`](RUNBOOK.md): release rollback and point-in-time database restore |
 
 ## Run locally
 
@@ -90,7 +102,7 @@ Staging and production come from **one codebase**. They differ only in `infra/en
 and use **separate state files** (`infra/envs/<env>.backend.hcl`).
 
 | Setting | Staging | Production |
-|---|---|---|
+| --- | --- | --- |
 | VPC CIDR | 10.10.0.0/16 | 10.20.0.0/16 |
 | NAT gateways | 1 (cost) | 2, one per AZ (resilience) |
 | Tasks per service | 1 (autoscale to 2) | 2 (autoscale to 6) |
@@ -135,6 +147,62 @@ planning staging against production state.
   migration or silent corruption is usually noticed within days to two weeks, and backup storage up to the
   database size is free. **3 days in staging**, where the data is disposable. Multi-AZ (production) protects
   against an AZ failure but not against bad data, so it complements backups and does not replace them.
+
+## CI/CD
+
+Pipelines are GitHub Actions (the brief accepts it). Each job maps one-to-one onto a Bitbucket Pipelines step.
+
+| Workflow | Trigger | What it does |
+| --- | --- | --- |
+| `ci.yml` | pull request | lint (pre-commit, hadolint, gitleaks, tflint, terraform validate, actionlint), tests, image build with non-root check and Trivy scan, full compose smoke test, `terraform plan` for both environments, release-script tests. One required check, `ci-ok`, gates the merge |
+| `deploy.yml` | merge to `main` | build once and push an immutable image tag, run migrations, deploy to staging, smoke test, **manual approval**, deploy the same image to production |
+| `rollback.yml` | manual | redeploy the previous image tag (or one you choose) |
+| `scheduled-scan.yml` | weekly | rebuild from fresh base images and scan, so new CVEs are found without code changes |
+
+```mermaid
+flowchart LR
+  pr["Pull request"] --> ci["CI: lint, test, build, scan, compose smoke, terraform plan"]
+  ci --> merge["Merge to main (ci-ok required)"]
+  merge --> build["Build once, push image tag sha-12"]
+  build --> stg["Staging: migrate, deploy, smoke test"]
+  stg --> appr{"Manual approval"}
+  appr --> prod["Production: same image tag"]
+  prod -.-> rb["Rollback workflow: previous tag"]
+```
+
+### Image tagging
+
+- Tag format: `sha-` plus the first 12 characters of the commit. `latest` is never pushed or deployed (the release script refuses it).
+- ECR tags are **immutable**, so a tag always means the same bytes and every running image traces to one commit.
+- Built once, promoted unchanged from staging to production. OCI labels carry the full commit SHA.
+- Lifecycle policy: keep the last 30 `sha-` images, expire untagged images after 7 days.
+
+### Rollback
+
+1. **Automatic:** the ECS deployment circuit breaker reverts a release whose tasks never become healthy, and the
+   5xx-rate alarm attached to each service reverts a release that spikes errors.
+2. **Manual:** Actions, **Rollback**, Run workflow. It resolves the previous tag that still exists in ECR,
+   registers a new task definition revision with that image, updates the service, verifies the new revision is
+   really running, and smoke tests. It never runs migrations.
+3. **Break-glass without GitHub:** `scripts/ecs-release.sh` locally, or the raw CLI steps in [`RUNBOOK.md`](RUNBOOK.md).
+
+An image rollback does not undo a database migration, so migrations must be backward compatible (see the runbook).
+
+### Deploying a release
+
+Open a pull request, wait for `ci-ok`, merge. `deploy.yml` starts by itself. Approve the `production` environment
+in the Actions UI when staging is green.
+
+**Demonstration mode:** there is no AWS account behind this repository, so by default the workflows make **no AWS
+calls**. Images are built but not pushed, and the release scripts run their real logic on sample data in
+`scripts/fixtures/` and print the AWS commands they would run. The approval pause and the rollback flow are real
+GitHub behaviour. The AWS code path was tested against a fake `aws` command, never a live account.
+
+To deploy for real, apply the Terraform (see "First-time bring-up"), then set these Actions variables:
+
+- repository: `AWS_DEPLOY_ENABLED=true`, `AWS_REGION`, `AWS_ECR_PUSH_ROLE_ARN`, `AWS_PLAN_ROLE_ARN`, `TF_STATE_BUCKET`
+- inside each environment (`staging`, `production`): `AWS_DEPLOY_ROLE_ARN` (that environment's role from the bootstrap
+  outputs) and `APP_DOMAIN`
 
 ## Validation
 
@@ -186,7 +254,7 @@ After this, releases are deployed by the CI/CD pipeline. Repeat steps 3 and 4 wi
 ## Trade-offs
 
 | Decision | Chosen | Alternative | Why |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | Compute | ECS Fargate | EKS | No cluster to operate. The EKS control plane alone costs about $73/month. |
 | Outbound access | NAT gateway | VPC interface endpoints | Simpler. Endpoints cost about the same at this scale and are tighter. |
 | Releases | Pipeline owns task definitions, Terraform owns infrastructure | Terraform deploys images | Separate cadences and a much smaller deploy permission set. Cost: images are not in Terraform state. |
@@ -197,18 +265,20 @@ After this, releases are deployed by the CI/CD pipeline. Repeat steps 3 and 4 wi
 | NAT in staging | 1 gateway | 1 per AZ | Saves about $39/month. An AZ failure would cut staging outbound traffic. |
 | Multi-AZ | Production only | Both | Roughly doubles database cost for a disposable environment. |
 
-## What I would add with more time
+## What I would add for production (and with more time)
 
 - **Security:** WAF on the ALB, VPC flow logs, GuardDuty, customer-managed KMS keys, a least-privilege database
-  user (the app currently uses the master user), IAM or short-lived DB credentials, end-to-end TLS, read-only
-  root filesystem, SBOM generation and image signing (cosign), stricter egress through VPC endpoints.
-- **Reliability:** cross-region backup copy, blue/green deployments with CodeDeploy, automatic redeploy on DB
+  user (the app currently uses the master user), end-to-end TLS, a read-only root filesystem, SBOM generation and
+  image signing (cosign), stricter outbound access through VPC endpoints, GitHub Actions pinned by commit SHA.
+- **Reliability:** cross-region backup copy, blue/green deployments with CodeDeploy, automatic redeploy on database
   password rotation (EventBridge), keeping production-deployed images longer than the ECR lifecycle policy,
-  dashboards and SLOs, ALB access logs, composite alarms, paging instead of email.
-- **Delivery:** Infracost on pull requests, scheduled `terraform plan` for drift detection, Renovate for
-  providers and base images, integration tests against a real environment, multi-account setup with
-  AWS Organizations.
+  dashboards and SLOs, ALB access logs, composite alarms, paging instead of email, and a rehearsed restore drill.
+- **Delivery:** Infracost on pull requests, scheduled `terraform plan` for drift detection, Renovate, a guard so
+  approving an old workflow run cannot deploy an older tag, a rollback that remembers the last known good tag,
+  integration tests against a real environment, and a multi-account setup with AWS Organizations.
 - **Cost:** Graviton (ARM64) images, Fargate Spot and out-of-hours shutdown for staging, Savings Plans.
+- **Verification:** a real end-to-end deployment. Alarm-based automatic rollback and strict TLS verification to RDS
+  are designed but untested without a live account.
 
 ## Estimated monthly cost
 
@@ -217,7 +287,7 @@ Approximate AWS list prices for **eu-west-1**, on-demand, 730 hours per month, l
 [AWS Pricing Calculator](https://calculator.aws).
 
 | Item | Staging | Production | Assumption |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | NAT gateways (with public IPv4) | $39 | $78 | 1 vs 2 gateways |
 | Application Load Balancer | $28 | $30 | Public IPv4 on two AZs, few load units |
 | Fargate | $21 | $41 | 0.25 vCPU / 0.5 GB per task: 2 vs 4 tasks at baseline |
