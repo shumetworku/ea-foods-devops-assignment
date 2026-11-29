@@ -1,0 +1,200 @@
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "apps/**"
+      - "scripts/**"
+      - ".github/workflows/deploy.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  PROJECT: eafoods
+  # Demonstration mode (no AWS calls) unless the repository variable
+  # AWS_DEPLOY_ENABLED is set to "true". Everything else is identical.
+  DRY_RUN: ${{ vars.AWS_DEPLOY_ENABLED == 'true' && 'false' || 'true' }}
+
+jobs:
+  # One tag for the whole run: sha-<first 12 characters of the commit>.
+  meta:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - name: Compute the immutable image tag
+        id: tag
+        run: echo "tag=sha-${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
+
+  # Build once. The same image is promoted from staging to production.
+  build-push:
+    needs: meta
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # lets the job request an OIDC token for AWS; grants nothing else
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [orders-api, notify-svc]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Configure AWS credentials (OIDC, ecr-push role)
+        if: env.DRY_RUN == 'false'
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ECR_PUSH_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Log in to ECR
+        id: ecr
+        if: env.DRY_RUN == 'false'
+        uses: aws-actions/amazon-ecr-login@v2
+
+      # Tags are immutable, so a re-run of the same commit must not push again.
+      - name: Check whether this tag already exists
+        id: exists
+        if: env.DRY_RUN == 'false'
+        env:
+          TAG: ${{ needs.meta.outputs.tag }}
+          SERVICE: ${{ matrix.service }}
+        run: |
+          if aws ecr describe-images --repository-name "${PROJECT}/${SERVICE}" \
+               --image-ids "imageTag=${TAG}" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build and push to ECR
+        if: env.DRY_RUN == 'false' && steps.exists.outputs.exists != 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: apps/${{ matrix.service }}
+          push: true
+          provenance: false
+          tags: ${{ steps.ecr.outputs.registry }}/${{ env.PROJECT }}/${{ matrix.service }}:${{ needs.meta.outputs.tag }}
+          build-args: |
+            GIT_SHA=${{ github.sha }}
+            BUILD_DATE=${{ github.event.head_commit.timestamp }}
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.service }}
+
+      - name: Build only (demonstration mode, nothing is pushed)
+        if: env.DRY_RUN == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: apps/${{ matrix.service }}
+          push: false
+          tags: ${{ matrix.service }}:${{ needs.meta.outputs.tag }}
+          build-args: |
+            GIT_SHA=${{ github.sha }}
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.service }}
+
+      - name: Summary
+        env:
+          TAG: ${{ needs.meta.outputs.tag }}
+          SERVICE: ${{ matrix.service }}
+        run: |
+          {
+            echo "### Image: ${SERVICE}"
+            echo "- tag: \`${TAG}\`"
+            echo "- mode: $([[ "$DRY_RUN" == "true" ]] && echo 'demonstration (built, not pushed)' || echo 'live (pushed to ECR)')"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  deploy-staging:
+    needs: [meta, build-push]
+    runs-on: ubuntu-latest
+    environment: staging
+    concurrency:
+      group: deploy-staging
+      cancel-in-progress: false # never cancel a deployment halfway
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      TAG: ${{ needs.meta.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials (OIDC, staging deploy role)
+        if: env.DRY_RUN == 'false'
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Run migrations, then deploy orders-api
+        run: scripts/ecs-release.sh staging orders-api "$TAG" --migrate
+
+      - name: Deploy notify-svc
+        run: scripts/ecs-release.sh staging notify-svc "$TAG"
+
+      - name: Smoke test staging
+        if: env.DRY_RUN == 'false'
+        env:
+          APP_DOMAIN: ${{ vars.APP_DOMAIN }}
+        run: scripts/smoke-test.sh "https://${APP_DOMAIN}"
+
+      - name: Summary
+        run: |
+          {
+            echo "### Staging deployed: \`${TAG}\`"
+            echo "- mode: $([[ "$DRY_RUN" == "true" ]] && echo 'demonstration (no AWS calls)' || echo 'live')"
+            echo "- roll back: Actions, Rollback, Run workflow (environment staging)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # The job waits here until a required reviewer approves the production
+  # environment. The production deploy role can only be assumed after that.
+  deploy-production:
+    needs: [meta, deploy-staging]
+    runs-on: ubuntu-latest
+    environment: production
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      TAG: ${{ needs.meta.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials (OIDC, production deploy role)
+        if: env.DRY_RUN == 'false'
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Run migrations, then deploy orders-api
+        run: scripts/ecs-release.sh production orders-api "$TAG" --migrate
+
+      - name: Deploy notify-svc
+        run: scripts/ecs-release.sh production notify-svc "$TAG"
+
+      - name: Smoke test production
+        if: env.DRY_RUN == 'false'
+        env:
+          APP_DOMAIN: ${{ vars.APP_DOMAIN }}
+        run: scripts/smoke-test.sh "https://${APP_DOMAIN}"
+
+      - name: Summary
+        run: |
+          {
+            echo "### Production deployed: \`${TAG}\` (same image that ran in staging)"
+            echo "- mode: $([[ "$DRY_RUN" == "true" ]] && echo 'demonstration (no AWS calls)' || echo 'live')"
+            echo "- roll back: Actions, Rollback, Run workflow (environment production)"
+          } >> "$GITHUB_STEP_SUMMARY"

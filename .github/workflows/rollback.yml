@@ -1,0 +1,92 @@
+name: Rollback
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Environment to roll back
+        type: choice
+        options: [staging, production]
+        required: true
+      service:
+        description: Service to roll back
+        type: choice
+        options: [orders-api, notify-svc]
+        required: true
+      image_tag:
+        description: "Tag to roll back to, for example sha-0123456789ab. Leave empty for the previous tag."
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  PROJECT: eafoods
+  DRY_RUN: ${{ vars.AWS_DEPLOY_ENABLED == 'true' && 'false' || 'true' }}
+
+jobs:
+  rollback:
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    # Separate from the deploy group on purpose: a deployment waiting for
+    # approval must never block an emergency rollback.
+    concurrency:
+      group: rollback-${{ inputs.environment }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      ENVIRONMENT: ${{ inputs.environment }}
+      SERVICE: ${{ inputs.service }}
+      REQUESTED_TAG: ${{ inputs.image_tag }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials (OIDC, deploy role of this environment)
+        if: env.DRY_RUN == 'false'
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Decide which tag to roll back to
+        id: target
+        run: |
+          if [[ -n "$REQUESTED_TAG" ]]; then
+            tag="$REQUESTED_TAG"
+            echo "using the requested tag: ${tag}"
+          else
+            tag="$(scripts/resolve-previous-tag.sh "$ENVIRONMENT" "$SERVICE")"
+            echo "resolved the previous tag: ${tag}"
+          fi
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+
+      # Same script as a normal release but WITHOUT --migrate: a rollback never
+      # touches the database schema.
+      - name: Redeploy the previous image
+        env:
+          TAG: ${{ steps.target.outputs.tag }}
+        run: scripts/ecs-release.sh "$ENVIRONMENT" "$SERVICE" "$TAG"
+
+      - name: Smoke test
+        if: env.DRY_RUN == 'false'
+        env:
+          APP_DOMAIN: ${{ vars.APP_DOMAIN }}
+        run: scripts/smoke-test.sh "https://${APP_DOMAIN}"
+
+      - name: Summary
+        env:
+          TAG: ${{ steps.target.outputs.tag }}
+        run: |
+          {
+            echo "### Rolled back ${SERVICE} in ${ENVIRONMENT} to \`${TAG}\`"
+            echo "- mode: $([[ "$DRY_RUN" == "true" ]] && echo 'demonstration (no AWS calls)' || echo 'live')"
+            echo "- the database was NOT changed. Check the runbook if a migration shipped with the bad release."
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,28 @@
+{
+  "taskDefinitionArn": "arn:aws:ecs:eu-west-1:123456789012:task-definition/eafoods-staging-notify-svc:5",
+  "family": "eafoods-staging-notify-svc",
+  "revision": 5,
+  "status": "ACTIVE",
+  "taskRoleArn": "arn:aws:iam::123456789012:role/eafoods-staging-notify-svc-task",
+  "executionRoleArn": "arn:aws:iam::123456789012:role/eafoods-staging-notify-svc-exec",
+  "networkMode": "awsvpc",
+  "cpu": "256",
+  "memory": "512",
+  "requiresCompatibilities": ["FARGATE"],
+  "runtimePlatform": { "operatingSystemFamily": "LINUX", "cpuArchitecture": "X86_64" },
+  "volumes": [],
+  "placementConstraints": [],
+  "containerDefinitions": [
+    {
+      "name": "notify-svc",
+      "image": "123456789012.dkr.ecr.eu-west-1.amazonaws.com/eafoods/notify-svc:sha-aaaaaaaaaaaa",
+      "essential": true,
+      "portMappings": [{ "containerPort": 3000, "protocol": "tcp" }],
+      "environment": [{ "name": "PORT", "value": "3000" }]
+    }
+  ],
+  "requiresAttributes": [{ "name": "com.amazonaws.ecs.capability.ecr-auth" }],
+  "compatibilities": ["EC2", "FARGATE"],
+  "registeredAt": "2026-11-20T09:00:00.000000+00:00",
+  "registeredBy": "arn:aws:sts::123456789012:assumed-role/eafoods-gha-deploy-staging/GitHubActions"
+}

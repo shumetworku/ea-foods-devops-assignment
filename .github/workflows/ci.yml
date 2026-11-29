@@ -278,11 +278,44 @@ jobs:
           name: plan-${{ matrix.environment }}
           path: plan-${{ matrix.environment }}.txt
 
+  # release scripts
+  scripts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: ShellCheck
+        run: docker run --rm -v "$PWD:/mnt" -w /mnt koalaman/shellcheck:v0.10.0 scripts/*.sh
+
+      - name: Release script dry run (migrate and deploy)
+        env:
+          DRY_RUN: "true"
+        run: |
+          scripts/ecs-release.sh staging orders-api sha-0123456789ab --migrate
+          scripts/ecs-release.sh production notify-svc sha-0123456789ab
+
+      - name: Rollback resolver dry run
+        env:
+          DRY_RUN: "true"
+        run: |
+          tag="$(scripts/resolve-previous-tag.sh staging orders-api)"
+          echo "resolved: ${tag}"
+          [[ "$tag" == "sha-bbbbbbbbbbbb" ]]
+
+      - name: Unsafe tags are rejected
+        env:
+          DRY_RUN: "true"
+        run: |
+          if scripts/ecs-release.sh staging orders-api latest; then
+            echo "the tag 'latest' must be rejected"
+            exit 1
+          fi
+
   # merge gate
   # The only status check that branch protection requires.
   ci-ok:
     if: always()
-    needs: [lint, test-orders-api, test-notify-svc, build, compose-smoke, terraform]
+    needs: [lint, test-orders-api, test-notify-svc, build, compose-smoke, terraform, scripts]
     runs-on: ubuntu-latest
     steps:
       - name: Fail unless every job succeeded
