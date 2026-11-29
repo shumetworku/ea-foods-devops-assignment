@@ -51,7 +51,7 @@ jobs:
 
       - name: Configure AWS credentials (OIDC, ecr-push role)
         if: env.DRY_RUN == 'false'
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@v6
         with:
           role-to-assume: ${{ vars.AWS_ECR_PUSH_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
@@ -130,7 +130,7 @@ jobs:
 
       - name: Configure AWS credentials (OIDC, staging deploy role)
         if: env.DRY_RUN == 'false'
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@v6
         with:
           role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
@@ -174,7 +174,7 @@ jobs:
 
       - name: Configure AWS credentials (OIDC, production deploy role)
         if: env.DRY_RUN == 'false'
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@v6
         with:
           role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
