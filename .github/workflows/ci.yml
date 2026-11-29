@@ -249,7 +249,7 @@ jobs:
       # runs a REAL plan with the read-only role from the bootstrap stack. No stored keys.
       - name: Configure AWS credentials (OIDC, read-only plan role)
         if: ${{ vars.AWS_PLAN_ROLE_ARN != '' }}
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@v6
         with:
           role-to-assume: ${{ vars.AWS_PLAN_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
