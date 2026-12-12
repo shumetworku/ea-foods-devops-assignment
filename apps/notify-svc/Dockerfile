@@ -11,7 +11,7 @@ RUN node --test
 # The official node image bundles npm, yarn and corepack, which this service
 # never uses and which carry their own CVEs. Starting from plain Alpine and
 # copying just the node binary removes them from the image entirely.
-FROM alpine:3.24 AS runtime
+FROM alpine:3.25 AS runtime
 ARG GIT_SHA=unknown
 ARG BUILD_DATE=unknown
 LABEL org.opencontainers.image.title="notify-svc" \
